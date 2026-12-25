@@ -1,0 +1,29 @@
+Each fix added on top of the last, starting from commit 908a050. Apple M5 Pro.
+== after fix 1
+10000 seeds, failures: 410 with SyncPolicy::Always, 4143 with Manual (4.7s)
+clean runs went through Stats { power_losses: 132038, process_restarts: 69756, reordered: 14707, dir_changes_lost: 4263, failed_syncs: 20600 }
+  seed 0 Manual: step 38: after power loss during Del([98, 47, 55]), the store has 19 keys and matches none of 4 allowed states, the newest with 22 keys
+  seed 3 Manual: step 85: after power loss during Del([99, 49, 49]), the store has 24 keys and matches none of 3 allowed states, the newest with 25 keys
+  seed 5 Manual: step 18: after power loss during Put([98, 47, 56], [63, 9, 205, 34, 211, 129, 126, 113, 46, 110, 11, 253, 166, 72, 151, 152, 12, 176, 121, 117, 184, 58, 144, 158, 175, 148, 7, 0, 255, 135, 110, 5, 241, 5, 4, 53, 105]), the store has 1 keys and matches none of 1 allowed states, the n
+  seed 6 Manual: step 69: after restart during Put([99, 49], [67, 124, 41, 139, 77, 140, 206, 184]), the store has 17 keys and matches none of 1 allowed states, the newest with 18 keys
+  seed 9 Manual: step 24: after power loss during Put([98, 47, 48], [171, 242, 150, 173, 180, 11, 66, 159, 70, 11, 117, 44, 4, 136, 28, 100, 180, 5, 247, 59, 34]), the store has 11 keys and matches none of 5 allowed states, the newest with 18 keys
+== after fix 2
+10000 seeds, failures: 265 with SyncPolicy::Always, 4085 with Manual (4.7s)
+clean runs went through Stats { power_losses: 134606, process_restarts: 71353, reordered: 14986, dir_changes_lost: 4478, failed_syncs: 21040 }
+  seed 0 Manual: step 38: after power loss during Del([98, 47, 55]), the store has 19 keys and matches none of 4 allowed states, the newest with 22 keys
+  seed 3 Manual: step 85: after power loss during Del([99, 49, 49]), the store has 24 keys and matches none of 3 allowed states, the newest with 25 keys
+  seed 5 Manual: step 18: after power loss during Put([98, 47, 56], [63, 9, 205, 34, 211, 129, 126, 113, 46, 110, 11, 253, 166, 72, 151, 152, 12, 176, 121, 117, 184, 58, 144, 158, 175, 148, 7, 0, 255, 135, 110, 5, 241, 5, 4, 53, 105]), the store has 1 keys and matches none of 1 allowed states, the n
+  seed 9 Manual: step 24: after power loss during Put([98, 47, 48], [171, 242, 150, 173, 180, 11, 66, 159, 70, 11, 117, 44, 4, 136, 28, 100, 180, 5, 247, 59, 34]), the store has 11 keys and matches none of 5 allowed states, the newest with 18 keys
+  seed 10 Always: step 156: after power loss during Put([99, 51], [65, 22, 104, 49, 235, 226, 82, 244, 159, 146, 124, 250, 141, 164, 241, 38, 144, 48, 235, 239, 211, 244, 132, 109, 169, 85, 135, 146, 150, 110, 204, 22]), the store has 26 keys and matches none of 2 allowed states, the newest with 26 
+== after fix 3
+10000 seeds, failures: 0 with SyncPolicy::Always, 476 with Manual (5.5s)
+clean runs went through Stats { power_losses: 175572, process_restarts: 96199, reordered: 24915, dir_changes_lost: 5947, failed_syncs: 25990 }
+  seed 5 Manual: step 18: after power loss during Put([98, 47, 56], [63, 9, 205, 34, 211, 129, 126, 113, 46, 110, 11, 253, 166, 72, 151, 152, 12, 176, 121, 117, 184, 58, 144, 158, 175, 148, 7, 0, 255, 135, 110, 5, 241, 5, 4, 53, 105]), the store has 1 keys and matches none of 1 allowed states, the n
+  seed 28 Manual: step 52: after power loss during Put([98, 47, 52], [120, 45, 47, 121, 59, 136, 53, 95, 11, 230, 227, 94, 197, 111, 69, 74, 226, 180, 189, 137, 124, 241, 138, 120]), the store has 18 keys and matches none of 4 allowed states, the newest with 19 keys
+  seed 32 Manual: step 173: after power loss during Put([99, 53], [55, 79, 50, 9, 85, 186, 25, 11, 124, 178, 241, 125, 35, 36, 116, 97, 175, 114, 61, 35, 167, 159, 89, 40, 28, 152, 69, 184, 192, 108, 231, 237, 33]), the store has 28 keys and matches none of 13 allowed states, the newest with 30 keys
+  seed 75 Manual: step 58: after power loss during Put([97, 47, 48], [17, 132, 57, 36, 144, 106, 13, 115, 72, 186, 87, 184, 233, 46, 78, 30, 180, 65, 140, 36, 251, 0, 83, 72, 122, 78, 88, 240, 23, 112, 141, 66, 23, 146, 209]), the store has 16 keys and matches none of 6 allowed states, the newest wi
+  seed 92 Manual: step 22: after power loss during Put([98, 47, 49, 48], []), the store has 11 keys and matches none of 2 allowed states, the newest with 15 keys
+== after fix 4
+10000 seeds, failures: 0 with SyncPolicy::Always, 0 with Manual (5.5s)
+clean runs went through Stats { power_losses: 181715, process_restarts: 99686, reordered: 26586, dir_changes_lost: 6183, failed_syncs: 26030 }
+

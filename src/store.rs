@@ -201,7 +201,15 @@ impl<S: Storage> Store<S> {
     }
 
     pub fn sync(&mut self) -> Result<()> {
-        self.file.sync()?;
+        if self.poisoned {
+            return Err(Error::Poisoned);
+        }
+        if let Err(e) = self.file.sync() {
+            // The kernel may have dropped the unsynced pages and marked them
+            // clean, so a later sync could succeed without writing them.
+            self.poisoned = true;
+            return Err(e.into());
+        }
         Ok(())
     }
 

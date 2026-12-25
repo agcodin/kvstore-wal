@@ -117,3 +117,27 @@ fn recovered_write_is_durable_before_it_is_visible() {
         assert_eq!(s.get(b"k"), Some(&b"v"[..]), "seed {seed}");
     }
 }
+
+/// After an fsync error the kernel may forget the data and let the next fsync
+/// succeed. That success must not be passed on as a promise.
+#[test]
+fn sync_after_a_failed_sync_is_not_trusted() {
+    let manual = Options {
+        sync: SyncPolicy::Manual,
+        ..opts()
+    };
+    for seed in 0..64 {
+        let disk = SimDisk::new(seed);
+        let mut s = Store::open_with(disk.clone(), manual.clone()).unwrap();
+        s.put(b"k", b"v").unwrap();
+        disk.fail_in(0);
+        assert!(s.sync().is_err());
+        let promised = s.sync().is_ok();
+        drop(s);
+        disk.power_cycle();
+        let s = Store::open_with(disk, manual.clone()).unwrap();
+        if promised {
+            assert_eq!(s.get(b"k"), Some(&b"v"[..]), "seed {seed}");
+        }
+    }
+}
