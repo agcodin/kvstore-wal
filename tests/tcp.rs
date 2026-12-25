@@ -8,6 +8,7 @@ fn start(path: &std::path::Path) -> std::net::SocketAddr {
     let o = Options {
         sync: SyncPolicy::Always,
         auto_compact_min_bytes: None,
+        ..Options::default()
     };
     let store = Store::open_with(kvstore_wal::FileStorage::open(path).unwrap(), o).unwrap();
     let l = TcpListener::bind("127.0.0.1:0").unwrap();

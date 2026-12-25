@@ -10,6 +10,7 @@ fn open(path: &Path, sync: SyncPolicy) -> Store {
     let o = Options {
         sync,
         auto_compact_min_bytes: None,
+        ..Options::default()
     };
     Store::open_with(FileStorage::open(path).unwrap(), o).unwrap()
 }

@@ -1,3 +1,4 @@
+use crate::reader::LogReader;
 use crate::record::{self, Decoded, Op};
 use crate::storage::{FileStorage, LogFile, Storage};
 use std::collections::BTreeMap;
@@ -50,6 +51,9 @@ pub struct Options {
     /// Compact automatically when the log is at least this big and more than
     /// twice the size of the live data. `None` disables it.
     pub auto_compact_min_bytes: Option<u64>,
+    /// Recovery and compaction read and write the log this many bytes at a
+    /// time. A record that is larger than this still needs its own size.
+    pub io_buffer_bytes: usize,
 }
 
 impl Default for Options {
@@ -57,6 +61,7 @@ impl Default for Options {
         Options {
             sync: SyncPolicy::Always,
             auto_compact_min_bytes: Some(4 << 20),
+            io_buffer_bytes: 256 << 10,
         }
     }
 }
@@ -98,25 +103,22 @@ impl<S: Storage> Store<S> {
         // If only the process died, the page cache may hold records that never
         // reached the disk. Make them durable before anyone can read them.
         file.sync()?;
-        let mut data = vec![0; file.size()? as usize];
-        file.read_at(0, &mut data)?;
+        let mut log = LogReader::new(&mut file, opts.io_buffer_bytes)?;
         let mut index = BTreeMap::new();
         let mut live_bytes = 0u64;
-        let mut pos = 0usize;
+        let mut pos = 0u64;
         let mut records = 0usize;
-        while pos < data.len() {
-            match record::decode(&data[pos..]) {
-                Decoded::Record(op, n) => {
-                    apply(&mut index, &mut live_bytes, op);
-                    pos += n;
-                    records += 1;
-                }
-                Decoded::Incomplete | Decoded::Corrupt => break,
-            }
+        while pos < log.end() {
+            let Decoded::Record(op, n) = log.record_at(pos)? else {
+                break;
+            };
+            apply(&mut index, &mut live_bytes, op);
+            pos += n as u64;
+            records += 1;
         }
-        let discarded = (data.len() - pos) as u64;
+        let discarded = log.end() - pos;
         if discarded > 0 {
-            file.truncate(pos as u64)?;
+            file.truncate(pos)?;
             file.sync()?;
         }
         Ok(Store {
@@ -124,12 +126,12 @@ impl<S: Storage> Store<S> {
             file,
             index,
             opts,
-            log_len: pos as u64,
+            log_len: pos,
             live_bytes,
             poisoned: false,
             recovery: Recovery {
                 records,
-                valid_bytes: pos as u64,
+                valid_bytes: pos,
                 discarded_bytes: discarded,
             },
         })
@@ -178,11 +180,13 @@ impl<S: Storage> Store<S> {
         if 1 + 4 + key.len() + value.len() > record::MAX_PAYLOAD {
             return Err(Error::TooLarge);
         }
+        let mut rec = Vec::with_capacity(record::put_len(key, value));
+        record::encode_put(key, value, &mut rec);
+        self.append(&rec)?;
         let op = Op::Put {
             key: key.to_vec(),
             value: value.to_vec(),
         };
-        self.append(&op)?;
         apply(&mut self.index, &mut self.live_bytes, op);
         self.maybe_compact();
         Ok(())
@@ -193,8 +197,10 @@ impl<S: Storage> Store<S> {
         if !self.index.contains_key(key) {
             return Ok(false);
         }
+        let mut rec = Vec::new();
+        record::encode_delete(key, &mut rec);
+        self.append(&rec)?;
         let op = Op::Delete { key: key.to_vec() };
-        self.append(&op)?;
         apply(&mut self.index, &mut self.live_bytes, op);
         self.maybe_compact();
         Ok(true)
@@ -218,24 +224,23 @@ impl<S: Storage> Store<S> {
         if self.poisoned {
             return Err(Error::Poisoned);
         }
-        let mut buf = Vec::with_capacity(self.live_bytes as usize);
-        for (k, v) in &self.index {
-            record::encode(
-                &Op::Put {
-                    key: k.clone(),
-                    value: v.clone(),
-                },
-                &mut buf,
-            );
-        }
+        let chunk = self.opts.io_buffer_bytes;
         let mut tmp = self.storage.create_temp()?;
+        let mut buf = Vec::with_capacity(chunk);
+        for (k, v) in &self.index {
+            if !buf.is_empty() && buf.len() + record::put_len(k, v) > chunk {
+                tmp.append(&buf)?;
+                buf.clear();
+            }
+            record::encode_put(k, v, &mut buf);
+        }
         tmp.append(&buf)?;
         tmp.sync()?;
         self.storage.rename_temp()?;
         // The rename has happened, so the old file has no name and nothing
         // written to it would be found again.
         self.file = tmp;
-        self.log_len = buf.len() as u64;
+        self.log_len = self.live_bytes;
         if let Err(e) = self.storage.sync_dir() {
             // A power loss may still bring the old log back, without any write
             // made to the new one. Opening the store syncs the directory first.
@@ -245,13 +250,11 @@ impl<S: Storage> Store<S> {
         Ok(())
     }
 
-    fn append(&mut self, op: &Op) -> Result<()> {
+    fn append(&mut self, rec: &[u8]) -> Result<()> {
         if self.poisoned {
             return Err(Error::Poisoned);
         }
-        let mut buf = Vec::new();
-        record::encode(op, &mut buf);
-        let written = self.file.append(&buf).and_then(|()| {
+        let written = self.file.append(rec).and_then(|()| {
             if self.opts.sync == SyncPolicy::Always {
                 self.file.sync()
             } else {
@@ -272,7 +275,7 @@ impl<S: Storage> Store<S> {
             }
             return Err(e.into());
         }
-        self.log_len += buf.len() as u64;
+        self.log_len += rec.len() as u64;
         Ok(())
     }
 
@@ -312,6 +315,7 @@ mod tests {
         Options {
             sync: SyncPolicy::Always,
             auto_compact_min_bytes: None,
+            ..Options::default()
         }
     }
 
@@ -379,6 +383,7 @@ mod tests {
         let o = Options {
             sync: SyncPolicy::Always,
             auto_compact_min_bytes: Some(512),
+            ..Options::default()
         };
         let mut s = Store::open_with(SimDisk::new(1), o).unwrap();
         for i in 0..200 {
@@ -395,13 +400,7 @@ mod tests {
         drop(s);
         // Append half a record by hand.
         let mut rec = Vec::new();
-        record::encode(
-            &Op::Put {
-                key: b"b".to_vec(),
-                value: b"2".to_vec(),
-            },
-            &mut rec,
-        );
+        record::encode_put(b"b", b"2", &mut rec);
         let mut f = disk.clone().open_log().unwrap();
         f.append(&rec[..rec.len() - 3]).unwrap();
         f.sync().unwrap();

@@ -1,0 +1,26 @@
+examples/peak_mem.rs, release build, Apple M5 Pro, macOS 26.7.1. 8-byte keys, 100-byte values.
+Heap from a counting allocator, resident set size from /usr/bin/time -l.
+
+=== before (code of b9e648e, whole log and whole snapshot in memory)
+-- 1000000 keys, written 1 times
+open: log 121.0 MB, heap peak 322.0 MB, heap held by the store 201.0 MB, extra 121.00 MB
+           361185280  maximum resident set size
+compact: log 121.0 MB, heap peak 322.0 MB, heap held by the store 201.0 MB, extra 121.00 MB
+           361250816  maximum resident set size
+-- 100000 keys, written 10 times
+open: log 121.0 MB, heap peak 141.1 MB, heap held by the store 20.1 MB, extra 121.00 MB
+           146620416  maximum resident set size
+compact: log 121.0 MB, heap peak 32.2 MB, heap held by the store 20.1 MB, extra 12.10 MB
+           158793728  maximum resident set size
+
+=== after (streaming, 256 KiB buffer)
+-- 1000000 keys, written 1 times
+open: log 121.0 MB, heap peak 201.2 MB, heap held by the store 201.0 MB, extra 0.26 MB
+           240500736  maximum resident set size
+compact: log 121.0 MB, heap peak 201.2 MB, heap held by the store 201.0 MB, extra 0.26 MB
+           240517120  maximum resident set size
+-- 100000 keys, written 10 times
+open: log 121.0 MB, heap peak 20.4 MB, heap held by the store 20.1 MB, extra 0.26 MB
+            25952256  maximum resident set size
+compact: log 121.0 MB, heap peak 20.4 MB, heap held by the store 20.1 MB, extra 0.26 MB
+            25886720  maximum resident set size

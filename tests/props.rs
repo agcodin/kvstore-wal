@@ -36,6 +36,7 @@ fn opts() -> Options {
     Options {
         sync: SyncPolicy::Always,
         auto_compact_min_bytes: Some(200),
+        ..Options::default()
     }
 }
 

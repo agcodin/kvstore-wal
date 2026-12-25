@@ -39,20 +39,21 @@ pub fn put_len(key: &[u8], value: &[u8]) -> usize {
     HEADER_LEN + 1 + 4 + key.len() + value.len()
 }
 
-pub fn encode(op: &Op, out: &mut Vec<u8>) {
+pub fn encode_put(key: &[u8], value: &[u8], out: &mut Vec<u8>) {
+    let klen = (key.len() as u32).to_le_bytes();
+    encode(&[&[OP_PUT], &klen, key, value], out);
+}
+
+pub fn encode_delete(key: &[u8], out: &mut Vec<u8>) {
+    encode(&[&[OP_DELETE], key], out);
+}
+
+/// Append one record whose payload is `parts` joined together.
+fn encode(parts: &[&[u8]], out: &mut Vec<u8>) {
     let start = out.len();
     out.extend_from_slice(&[0; HEADER_LEN]);
-    match op {
-        Op::Put { key, value } => {
-            out.push(OP_PUT);
-            out.extend_from_slice(&(key.len() as u32).to_le_bytes());
-            out.extend_from_slice(key);
-            out.extend_from_slice(value);
-        }
-        Op::Delete { key } => {
-            out.push(OP_DELETE);
-            out.extend_from_slice(key);
-        }
+    for p in parts {
+        out.extend_from_slice(p);
     }
     let payload = &out[start + HEADER_LEN..];
     let len = (payload.len() as u32).to_le_bytes();
@@ -61,19 +62,25 @@ pub fn encode(op: &Op, out: &mut Vec<u8>) {
     out[start + 4..start + 8].copy_from_slice(&crc);
 }
 
+/// The size of the record that starts with `buf`, going by its length field
+/// alone. `None` if the field is cut short or out of range.
+pub fn claimed_len(buf: &[u8]) -> Option<usize> {
+    let len = u32::from_le_bytes(buf.get(..4)?.try_into().unwrap()) as usize;
+    (1..=MAX_PAYLOAD).contains(&len).then_some(HEADER_LEN + len)
+}
+
 pub fn decode(buf: &[u8]) -> Decoded {
     if buf.len() < HEADER_LEN {
         return Decoded::Incomplete;
     }
-    let len = u32::from_le_bytes(buf[0..4].try_into().unwrap()) as usize;
-    let crc = u32::from_le_bytes(buf[4..8].try_into().unwrap());
-    if len == 0 || len > MAX_PAYLOAD {
+    let Some(end) = claimed_len(buf) else {
         return Decoded::Corrupt;
-    }
-    if buf.len() < HEADER_LEN + len {
+    };
+    if buf.len() < end {
         return Decoded::Incomplete;
     }
-    let payload = &buf[HEADER_LEN..HEADER_LEN + len];
+    let crc = u32::from_le_bytes(buf[4..8].try_into().unwrap());
+    let payload = &buf[HEADER_LEN..end];
     if crc32fast::hash(payload) != crc {
         return Decoded::Corrupt;
     }
@@ -96,7 +103,7 @@ pub fn decode(buf: &[u8]) -> Decoded {
         },
         _ => return Decoded::Corrupt,
     };
-    Decoded::Record(op, HEADER_LEN + len)
+    Decoded::Record(op, end)
 }
 
 #[cfg(test)]
@@ -121,7 +128,10 @@ mod tests {
             },
         ] {
             let mut buf = Vec::new();
-            encode(&op, &mut buf);
+            match &op {
+                Op::Put { key, value } => encode_put(key, value, &mut buf),
+                Op::Delete { key } => encode_delete(key, &mut buf),
+            }
             assert_eq!(decode(&buf), Decoded::Record(op, buf.len()));
         }
     }
@@ -129,14 +139,14 @@ mod tests {
     #[test]
     fn put_len_matches_encoding() {
         let mut buf = Vec::new();
-        encode(&put(b"abc", b"defgh"), &mut buf);
+        encode_put(b"abc", b"defgh", &mut buf);
         assert_eq!(buf.len(), put_len(b"abc", b"defgh"));
     }
 
     #[test]
     fn every_truncation_is_incomplete() {
         let mut buf = Vec::new();
-        encode(&put(b"abc", b"defgh"), &mut buf);
+        encode_put(b"abc", b"defgh", &mut buf);
         for n in 0..buf.len() {
             assert_eq!(decode(&buf[..n]), Decoded::Incomplete, "n={n}");
         }
@@ -145,7 +155,7 @@ mod tests {
     #[test]
     fn bit_flip_is_detected() {
         let mut buf = Vec::new();
-        encode(&put(b"abc", b"defgh"), &mut buf);
+        encode_put(b"abc", b"defgh", &mut buf);
         for i in 0..buf.len() {
             let mut b = buf.clone();
             b[i] ^= 0x10;

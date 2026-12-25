@@ -61,11 +61,14 @@ fn dump(s: &Store<SimDisk>) -> Model {
         .collect()
 }
 
-fn opts(sync: SyncPolicy) -> Options {
+/// The options for one run. The buffer is often smaller than a record, so
+/// recovery refills mid-record and compaction writes its file in several calls.
+fn opts(seed: u64, sync: SyncPolicy) -> Options {
     Options {
         sync,
         // Small, so compaction runs often inside short workloads.
         auto_compact_min_bytes: Some(300),
+        io_buffer_bytes: [1, 50, 200, 1 << 16][(seed % 4) as usize],
     }
 }
 
@@ -79,11 +82,7 @@ fn arm(rng: &mut Rng, disk: &SimDisk) {
 
 /// Restart after a crash, a poisoned store or for no reason, sometimes with more
 /// faults during recovery itself. Returns whether the power went out.
-fn reopen(
-    rng: &mut Rng,
-    disk: &SimDisk,
-    sync: SyncPolicy,
-) -> Result<(Store<SimDisk>, bool), String> {
+fn reopen(rng: &mut Rng, disk: &SimDisk, opts: &Options) -> Result<(Store<SimDisk>, bool), String> {
     let mut lost_power = false;
     loop {
         // A process that restarts after a failed fsync reads bytes the disk does
@@ -98,7 +97,7 @@ fn reopen(
         if faulty {
             arm(rng, disk);
         }
-        match Store::open_with(disk.clone(), opts(sync)) {
+        match Store::open_with(disk.clone(), opts.clone()) {
             Ok(s) => return Ok((s, lost_power)),
             Err(Error::Io(_)) if faulty => {}
             Err(e) => return Err(format!("open: {e}")),
@@ -116,8 +115,9 @@ pub fn run_one(seed: u64) -> Result<Stats, String> {
 pub fn run(seed: u64, sync: SyncPolicy) -> Result<Stats, String> {
     let mut rng = Rng::new(seed);
     let disk = SimDisk::new(seed ^ 0xABCD);
+    let opts = opts(seed, sync);
     let mut store =
-        Store::open_with(disk.clone(), opts(sync)).map_err(|e| format!("initial open: {e}"))?;
+        Store::open_with(disk.clone(), opts.clone()).map_err(|e| format!("initial open: {e}"))?;
     // States a power loss may take the store back to. The last one is current.
     // Under `Always` there is only ever the current one.
     let mut states = vec![Model::new()];
@@ -158,7 +158,7 @@ pub fn run(seed: u64, sync: SyncPolicy) -> Result<Stats, String> {
         if disk.is_dead() || store.is_poisoned() || rng.chance(6) {
             drop(store);
             let (s, lost_power) =
-                reopen(&mut rng, &disk, sync).map_err(|e| format!("step {i}: {e}"))?;
+                reopen(&mut rng, &disk, &opts).map_err(|e| format!("step {i}: {e}"))?;
             store = s;
             if !lost_power {
                 states.drain(..states.len() - 1);
@@ -181,8 +181,7 @@ pub fn run(seed: u64, sync: SyncPolicy) -> Result<Stats, String> {
 
     drop(store);
     disk.power_cycle();
-    let store =
-        Store::open_with(disk.clone(), opts(sync)).map_err(|e| format!("last open: {e}"))?;
+    let store = Store::open_with(disk.clone(), opts).map_err(|e| format!("last open: {e}"))?;
     let got = dump(&store);
     if !states.contains(&got) {
         return Err(format!(
