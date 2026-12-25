@@ -24,7 +24,7 @@ fn ask(c: &mut TcpStream, r: &mut BufReader<TcpStream>, cmd: &str) -> String {
 }
 
 #[test]
-fn protocol_and_persistence() {
+fn protocol() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("wal.log");
     let addr = start(&path);
@@ -46,10 +46,4 @@ fn protocol_and_persistence() {
     assert_eq!(l.trim_end(), "END");
     assert_eq!(ask(&mut c, &mut r, "COMPACT"), "OK");
     assert_eq!(ask(&mut c, &mut r, "BOGUS"), "ERR unknown command");
-
-    // A second server on the same file sees the data.
-    let addr2 = start(&path);
-    let mut c2 = TcpStream::connect(addr2).unwrap();
-    let mut r2 = BufReader::new(c2.try_clone().unwrap());
-    assert_eq!(ask(&mut c2, &mut r2, "GET user:1"), "VALUE alice smith");
 }

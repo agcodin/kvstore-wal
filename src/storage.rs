@@ -1,4 +1,4 @@
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
@@ -21,22 +21,66 @@ pub trait Storage {
 pub struct FileStorage {
     path: PathBuf,
     file: File,
+    /// Held for as long as this value lives. The kernel drops the lock when the
+    /// process exits for any reason, so a crash never leaves a stale lock.
+    _lock: File,
 }
 
 impl FileStorage {
+    /// Open the log at `path`, creating it if needed. Fails with
+    /// [`io::ErrorKind::ResourceBusy`] while another `FileStorage`, in this
+    /// process or any other, has the same log open.
     pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
         let path = path.as_ref().to_path_buf();
+        // Before touching anything else. The temp file below may belong to a
+        // compaction that the lock holder is running right now.
+        let lock = lock(&path)?;
         // A compaction that crashed before its rename leaves this behind.
         let _ = fs::remove_file(tmp_path(&path));
         let file = open_log(&path)?;
-        Ok(Self { path, file })
+        Ok(Self {
+            path,
+            file,
+            _lock: lock,
+        })
     }
 }
 
-fn tmp_path(path: &Path) -> PathBuf {
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut s = path.as_os_str().to_owned();
-    s.push(".compact.tmp");
+    s.push(suffix);
     PathBuf::from(s)
+}
+
+fn tmp_path(path: &Path) -> PathBuf {
+    with_suffix(path, ".compact.tmp")
+}
+
+/// Take the exclusive lock that guards the log at `path`.
+///
+/// The lock is on a separate file because compaction renames a new file over
+/// the log, and a lock on the old one would then guard nothing. The lock file
+/// is never deleted. Deleting it would let a process that has it open lock the
+/// removed file while another creates and locks a new one.
+fn lock(path: &Path) -> io::Result<File> {
+    let lock_path = with_suffix(path, ".lock");
+    let f = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)?;
+    match f.try_lock() {
+        Ok(()) => Ok(f),
+        Err(TryLockError::WouldBlock) => Err(io::Error::new(
+            io::ErrorKind::ResourceBusy,
+            format!(
+                "{} is already open in another store (lock held on {})",
+                path.display(),
+                lock_path.display()
+            ),
+        )),
+        Err(TryLockError::Error(e)) => Err(e),
+    }
 }
 
 fn open_log(path: &Path) -> io::Result<File> {

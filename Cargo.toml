@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2021"
 description = "A small durable key-value store: in-memory index over a checksummed write-ahead log"
 license = "MIT"
+# File::try_lock
+rust-version = "1.89"
 
 [dependencies]
 crc32fast = "1"

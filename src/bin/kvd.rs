@@ -18,13 +18,20 @@ fn main() {
         }
     }
     std::fs::create_dir_all(&dir).expect("create data dir");
-    let store = Store::open(dir.join("wal.log")).expect("open store");
+    let store = Store::open(dir.join("wal.log")).unwrap_or_else(|e| {
+        eprintln!("kvd: cannot open store: {e}");
+        std::process::exit(1);
+    });
     let r = store.recovery();
     eprintln!(
         "recovered {} records ({} bytes), discarded {} bytes",
         r.records, r.valid_bytes, r.discarded_bytes
     );
     let listener = TcpListener::bind(&addr).expect("bind");
-    eprintln!("listening on {addr}");
+    // The bound address, so `--addr 127.0.0.1:0` tells you which port it got.
+    eprintln!(
+        "listening on {}",
+        listener.local_addr().expect("local addr")
+    );
     server::serve(listener, Arc::new(Mutex::new(store))).expect("serve");
 }
