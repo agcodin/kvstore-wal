@@ -92,6 +92,9 @@ impl<S: Storage> Store<S> {
         // A compaction that crashed before its rename leaves this behind.
         let _ = storage.remove_temp();
         let mut file = storage.open_log()?;
+        // Syncing a new log does not make its name durable. Without this a power
+        // loss can take the whole file, with every write acknowledged so far.
+        storage.sync_dir()?;
         let mut data = vec![0; file.size()? as usize];
         file.read_at(0, &mut data)?;
         let mut index = BTreeMap::new();

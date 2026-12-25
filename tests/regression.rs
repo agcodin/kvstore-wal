@@ -48,3 +48,21 @@ fn failed_sync_does_not_resurrect_write() {
     assert_eq!(s.get(b"failed"), None);
     assert_eq!(s.get(b"after"), Some(&b"2"[..]));
 }
+
+// The tests below cover what the soak found once the simulated disk could lose
+// directory changes, reorder unsynced writes and fail an fsync halfway.
+
+/// A new log needs its directory synced, or a power loss can remove the file
+/// along with writes that were acknowledged.
+#[test]
+fn first_writes_survive_losing_an_unsynced_directory() {
+    for seed in 0..64 {
+        let disk = SimDisk::new(seed);
+        let mut s = Store::open_with(disk.clone(), opts()).unwrap();
+        s.put(b"first", b"1").unwrap();
+        drop(s);
+        disk.power_cycle();
+        let s = Store::open_with(disk, opts()).unwrap();
+        assert_eq!(s.get(b"first"), Some(&b"1"[..]), "seed {seed}");
+    }
+}

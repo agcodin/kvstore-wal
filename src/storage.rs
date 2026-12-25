@@ -126,6 +126,20 @@ impl Storage for FileStorage {
     }
 }
 
+/// Like [`fs::create_dir_all`], and makes each new directory's name durable.
+pub fn create_dir_all(dir: &Path) -> io::Result<()> {
+    if dir.as_os_str().is_empty() || dir.is_dir() {
+        return Ok(());
+    }
+    if let Some(parent) = dir.parent() {
+        create_dir_all(parent)?;
+    }
+    match fs::create_dir(dir) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => Err(e),
+        _ => sync_parent(dir),
+    }
+}
+
 /// fsync the directory that holds `path`.
 fn sync_parent(path: &Path) -> io::Result<()> {
     let dir = match path.parent() {

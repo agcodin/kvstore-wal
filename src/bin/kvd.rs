@@ -1,4 +1,4 @@
-use kvstore_wal::{server, Store};
+use kvstore_wal::{server, storage, Store};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -17,7 +17,7 @@ fn main() {
             }
         }
     }
-    std::fs::create_dir_all(&dir).expect("create data dir");
+    storage::create_dir_all(&dir).expect("create data dir");
     let store = Store::open(dir.join("wal.log")).unwrap_or_else(|e| {
         eprintln!("kvd: cannot open store: {e}");
         std::process::exit(1);
