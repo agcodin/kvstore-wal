@@ -96,3 +96,24 @@ fn failed_directory_sync_in_compaction_does_not_lose_later_writes() {
         }
     }
 }
+
+/// A record that recovery found in the page cache and served to readers must
+/// not disappear in a later power loss.
+#[test]
+fn recovered_write_is_durable_before_it_is_visible() {
+    for seed in 0..64 {
+        let disk = SimDisk::new(seed);
+        let mut s = Store::open_with(disk.clone(), opts()).unwrap();
+        disk.crash_in(1); // the append goes through, the process dies in the sync
+        assert!(s.put(b"k", b"v").is_err());
+        drop(s);
+        disk.restart_process();
+
+        let s = Store::open_with(disk.clone(), opts()).unwrap();
+        assert_eq!(s.get(b"k"), Some(&b"v"[..]), "seed {seed}");
+        drop(s);
+        disk.power_cycle();
+        let s = Store::open_with(disk, opts()).unwrap();
+        assert_eq!(s.get(b"k"), Some(&b"v"[..]), "seed {seed}");
+    }
+}

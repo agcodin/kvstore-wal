@@ -95,6 +95,9 @@ impl<S: Storage> Store<S> {
         // Syncing a new log does not make its name durable. Without this a power
         // loss can take the whole file, with every write acknowledged so far.
         storage.sync_dir()?;
+        // If only the process died, the page cache may hold records that never
+        // reached the disk. Make them durable before anyone can read them.
+        file.sync()?;
         let mut data = vec![0; file.size()? as usize];
         file.read_at(0, &mut data)?;
         let mut index = BTreeMap::new();
