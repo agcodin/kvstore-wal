@@ -66,3 +66,33 @@ fn first_writes_survive_losing_an_unsynced_directory() {
         assert_eq!(s.get(b"first"), Some(&b"1"[..]), "seed {seed}");
     }
 }
+
+/// If the directory sync after a compaction's rename fails, the old log has no
+/// name any more. Writes must not go on landing in it.
+#[test]
+fn failed_directory_sync_in_compaction_does_not_lose_later_writes() {
+    for seed in 0..64 {
+        for lose_power in [false, true] {
+            let disk = SimDisk::new(seed);
+            let mut s = Store::open_with(disk.clone(), opts()).unwrap();
+            s.put(b"before", b"1").unwrap();
+
+            disk.fail_in(4); // create temp, append, sync, rename, then this one
+            assert!(s.compact().is_err());
+            let acknowledged = s.put(b"after", b"2").is_ok();
+            drop(s);
+            if lose_power {
+                disk.power_cycle();
+            } else {
+                disk.restart_process();
+            }
+
+            let mut s = Store::open_with(disk, opts()).unwrap();
+            assert_eq!(s.get(b"before"), Some(&b"1"[..]), "seed {seed}");
+            if acknowledged {
+                assert_eq!(s.get(b"after"), Some(&b"2"[..]), "seed {seed}");
+            }
+            s.put(b"reopened", b"3").unwrap();
+        }
+    }
+}

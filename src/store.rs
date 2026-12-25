@@ -221,9 +221,16 @@ impl<S: Storage> Store<S> {
         tmp.append(&buf)?;
         tmp.sync()?;
         self.storage.rename_temp()?;
-        self.storage.sync_dir()?;
-        self.file = self.storage.open_log()?;
+        // The rename has happened, so the old file has no name and nothing
+        // written to it would be found again.
+        self.file = tmp;
         self.log_len = buf.len() as u64;
+        if let Err(e) = self.storage.sync_dir() {
+            // A power loss may still bring the old log back, without any write
+            // made to the new one. Opening the store syncs the directory first.
+            self.poisoned = true;
+            return Err(e.into());
+        }
         Ok(())
     }
 
