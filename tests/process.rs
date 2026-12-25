@@ -22,7 +22,11 @@ struct Server {
 
 impl Server {
     fn start(dir: &Path) -> Server {
-        let mut child = kvd(dir).spawn().unwrap();
+        Server::spawn(kvd(dir))
+    }
+
+    fn spawn(mut cmd: Command) -> Server {
+        let mut child = cmd.spawn().unwrap();
         let mut log = Vec::new();
         for line in BufReader::new(child.stderr.take().unwrap()).lines() {
             let line = line.unwrap();
@@ -125,4 +129,31 @@ fn acknowledged_writes_survive_kill_9() {
         killer.join().unwrap();
     }
     assert!(acked > 0, "the kills came too early to test anything");
+}
+
+#[test]
+fn server_refuses_a_corrupt_log_unless_told_to_discard() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Server::start(dir.path());
+    for i in 0..10 {
+        assert_eq!(s.ask(&format!("PUT k{i} value")), "OK");
+    }
+    drop(s);
+    let log = dir.path().join("wal.log");
+    let mut bytes = std::fs::read(&log).unwrap();
+    let mid = bytes.len() / 2;
+    bytes[mid] ^= 1;
+    std::fs::write(&log, &bytes).unwrap();
+
+    let out = kvd(dir.path()).output().unwrap();
+    assert!(!out.status.success());
+    let msg = String::from_utf8_lossy(&out.stderr);
+    assert!(msg.contains("log is corrupt at byte 100 of 200"), "{msg}");
+    assert_eq!(std::fs::read(&log).unwrap(), bytes);
+
+    let mut discard = kvd(dir.path());
+    discard.arg("--discard-after-corruption");
+    let mut s = Server::spawn(discard);
+    assert_eq!(s.ask("GET k4"), "VALUE value");
+    assert_eq!(s.ask("GET k5"), "NOT_FOUND");
 }

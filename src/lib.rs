@@ -10,4 +10,4 @@ pub mod storage;
 pub mod store;
 
 pub use storage::{FileStorage, LogFile, Storage};
-pub use store::{Error, Options, Recovery, Result, Store, SyncPolicy};
+pub use store::{Corruption, Error, OnCorruption, Options, Recovery, Result, Store, SyncPolicy};

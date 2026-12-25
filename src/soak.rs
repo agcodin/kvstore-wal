@@ -8,6 +8,7 @@
 //!  * a write that returned `Ok` is never lost, across any number of crashes;
 //!  * a write that returned `Err` has no effect, in memory or after the next
 //!    restart, unless the crash or a failed rollback left it in doubt;
+//!  * no crash leaves a log that the store refuses to open as corrupt;
 //!  * a write in doubt may be present or absent after the next open, and what
 //!    that open shows stays true from then on.
 //!
@@ -17,7 +18,7 @@
 //!  * after a process crash alone, nothing that returned `Ok` is lost.
 
 use crate::sim::{Rng, SimDisk, Stats};
-use crate::store::{Error, Options, Store, SyncPolicy};
+use crate::store::{Error, OnCorruption, Options, Store, SyncPolicy};
 use std::collections::BTreeMap;
 
 type Model = BTreeMap<Vec<u8>, Vec<u8>>;
@@ -68,6 +69,13 @@ fn opts(seed: u64, sync: SyncPolicy) -> Options {
         sync,
         // Small, so compaction runs often inside short workloads.
         auto_compact_min_bytes: Some(300),
+        // Under `Always` no crash may look like corruption, so refusing to open
+        // counts as a failure. Under `Manual` gaps between unsynced writes are
+        // expected.
+        on_corruption: match sync {
+            SyncPolicy::Always => OnCorruption::Refuse,
+            SyncPolicy::Manual => OnCorruption::DiscardTail,
+        },
         io_buffer_bytes: [1, 50, 200, 1 << 16][(seed % 4) as usize],
     }
 }

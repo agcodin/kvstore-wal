@@ -69,6 +69,31 @@ pub fn claimed_len(buf: &[u8]) -> Option<usize> {
     (1..=MAX_PAYLOAD).contains(&len).then_some(HEADER_LEN + len)
 }
 
+/// Bytes that [`looks_like_record`] wants, header included.
+pub const HEAD_LEN: usize = HEADER_LEN + 5;
+
+/// Cheap test for whether a record could start with `head` and end within
+/// `left` bytes. Says nothing about the checksum.
+pub fn looks_like_record(head: &[u8], left: u64) -> bool {
+    let Some(len) = claimed_len(head) else {
+        return false;
+    };
+    if len as u64 > left {
+        return false;
+    }
+    match head.get(HEADER_LEN) {
+        Some(&OP_PUT) => match head.get(HEADER_LEN + 1..HEAD_LEN) {
+            Some(klen) => {
+                let klen = u32::from_le_bytes(klen.try_into().unwrap()) as usize;
+                HEAD_LEN + klen <= len
+            }
+            None => false,
+        },
+        Some(&OP_DELETE) => true,
+        _ => false,
+    }
+}
+
 pub fn decode(buf: &[u8]) -> Decoded {
     if buf.len() < HEADER_LEN {
         return Decoded::Incomplete;

@@ -15,6 +15,9 @@ pub enum Error {
     /// record. Writes are refused until the store is reopened and recovery
     /// cuts the log back to its last valid record.
     Poisoned,
+    /// The log is damaged in the middle and nothing in it has been changed. See
+    /// [`OnCorruption`].
+    Corrupt(Corruption),
 }
 
 impl fmt::Display for Error {
@@ -23,6 +26,7 @@ impl fmt::Display for Error {
             Error::Io(e) => write!(f, "io error: {e}"),
             Error::TooLarge => write!(f, "record too large"),
             Error::Poisoned => write!(f, "store poisoned by a failed write; reopen it"),
+            Error::Corrupt(c) => write!(f, "{c}"),
         }
     }
 }
@@ -45,6 +49,48 @@ pub enum SyncPolicy {
     Manual,
 }
 
+/// A damaged stretch of log with valid records behind it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Corruption {
+    /// Where the first bad record starts. Everything before it is intact.
+    pub offset: u64,
+    /// Where the next valid record starts.
+    pub next_valid: u64,
+    /// Valid records in a row from `next_valid`. There may be more further on.
+    pub records_after: usize,
+    pub log_bytes: u64,
+}
+
+impl fmt::Display for Corruption {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "log is corrupt at byte {} of {}, with at least {} valid records after it, from byte {}",
+            self.offset, self.log_bytes, self.records_after, self.next_valid
+        )
+    }
+}
+
+/// What to do when a bad record has valid ones behind it.
+///
+/// With `SyncPolicy::Always` a crash can only damage the last record, because
+/// each one is synced before the next is written. A valid record behind a bad
+/// one therefore means that acknowledged data was damaged. Skipping the bad
+/// record is not offered. It may have been the newest value of a key or its
+/// deletion, and the store would then return an older value as if it were
+/// current.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnCorruption {
+    /// Fail with [`Error::Corrupt`] and leave the log as it is.
+    Refuse,
+    /// Go back to the state before the bad record and cut off the rest for good.
+    /// [`Recovery::corruption`] says what was found.
+    ///
+    /// Suits `SyncPolicy::Manual`, where a power loss can lose one unsynced
+    /// record and keep a later one, so a gap does not imply damage.
+    DiscardTail,
+}
+
 #[derive(Debug, Clone)]
 pub struct Options {
     pub sync: SyncPolicy,
@@ -54,6 +100,7 @@ pub struct Options {
     /// Recovery and compaction read and write the log this many bytes at a
     /// time. A record that is larger than this still needs its own size.
     pub io_buffer_bytes: usize,
+    pub on_corruption: OnCorruption,
 }
 
 impl Default for Options {
@@ -62,6 +109,7 @@ impl Default for Options {
             sync: SyncPolicy::Always,
             auto_compact_min_bytes: Some(4 << 20),
             io_buffer_bytes: 256 << 10,
+            on_corruption: OnCorruption::Refuse,
         }
     }
 }
@@ -73,6 +121,9 @@ pub struct Recovery {
     pub valid_bytes: u64,
     /// Bytes after the last valid record that were cut off.
     pub discarded_bytes: u64,
+    /// Set if the discarded bytes held valid records. `None` with a non-zero
+    /// `discarded_bytes` is what a torn last write looks like.
+    pub corruption: Option<Corruption>,
 }
 
 pub struct Store<S: Storage = FileStorage> {
@@ -117,7 +168,20 @@ impl<S: Storage> Store<S> {
             records += 1;
         }
         let discarded = log.end() - pos;
+        let mut corruption = None;
         if discarded > 0 {
+            if let Some((next_valid, records_after)) = log.find_records(pos + 1)? {
+                let c = Corruption {
+                    offset: pos,
+                    next_valid,
+                    records_after,
+                    log_bytes: log.end(),
+                };
+                if opts.on_corruption == OnCorruption::Refuse {
+                    return Err(Error::Corrupt(c));
+                }
+                corruption = Some(c);
+            }
             file.truncate(pos)?;
             file.sync()?;
         }
@@ -133,6 +197,7 @@ impl<S: Storage> Store<S> {
                 records,
                 valid_bytes: pos,
                 discarded_bytes: discarded,
+                corruption,
             },
         })
     }

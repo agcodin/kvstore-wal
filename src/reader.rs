@@ -58,4 +58,29 @@ impl<'a, F: LogFile> LogReader<'a, F> {
             self.peek(at, len.unwrap_or(record::HEADER_LEN))?,
         ))
     }
+
+    /// Look for valid records from `from` on, at any offset, and return where
+    /// the first one starts and how many follow each other from there.
+    ///
+    /// Each candidate has to look like a record before its checksum is
+    /// computed, so this is close to linear on ordinary data. Data made to look
+    /// like record headers can make it slow, and it only runs on a damaged log.
+    pub fn find_records(&mut self, from: u64) -> io::Result<Option<(u64, usize)>> {
+        for at in from..self.end {
+            let left = self.end - at;
+            let head = self.peek(at, record::HEAD_LEN)?;
+            if !record::looks_like_record(head, left) {
+                continue;
+            }
+            let (mut pos, mut count) = (at, 0);
+            while let Decoded::Record(_, n) = self.record_at(pos)? {
+                pos += n as u64;
+                count += 1;
+            }
+            if count > 0 {
+                return Ok(Some((at, count)));
+            }
+        }
+        Ok(None)
+    }
 }

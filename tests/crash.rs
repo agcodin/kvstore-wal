@@ -1,7 +1,7 @@
 //! Crash recovery sweeps over a real file: truncate or corrupt the log at every
 //! byte offset and check the store recovers to a valid prefix of the history.
 
-use kvstore_wal::{FileStorage, Options, Store, SyncPolicy};
+use kvstore_wal::{record, Error, FileStorage, OnCorruption, Options, Store, SyncPolicy};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -98,12 +98,16 @@ fn truncate_at_every_offset() {
     assert_eq!(cases, bytes.len() + 1);
 }
 
+/// Damage in the last record looks like a torn write and is cut off. Damage in
+/// any earlier one must stop the open, change nothing on disk and say where.
 #[test]
 fn corrupt_every_byte() {
     let dir = tempfile::tempdir().unwrap();
     let (bytes, ends, models) = build(dir.path());
+    let last = ends.len() - 2;
     for i in 0..bytes.len() {
         for mask in [0x01u8, 0x80, 0xff] {
+            let at = format!("byte={i} mask={mask:#x}");
             let d = tempfile::tempdir().unwrap();
             let path = d.path().join("wal.log");
             let mut b = bytes.clone();
@@ -112,19 +116,69 @@ fn corrupt_every_byte() {
 
             // The damaged byte sits in record j; everything before it survives.
             let j = ends.iter().rposition(|&e| e <= i).unwrap();
-            let mut s = open(&path);
-            assert_eq!(dump(&s), models[j], "byte={i} mask={mask:#x}");
-            assert_eq!(
-                s.recovery().valid_bytes as usize,
-                ends[j],
-                "byte={i} mask={mask:#x}"
-            );
+            if j < last {
+                match Store::open_with(FileStorage::open(&path).unwrap(), opts()) {
+                    Err(Error::Corrupt(c)) => {
+                        assert_eq!(c.offset as usize, ends[j], "{at}");
+                        assert_eq!(c.next_valid as usize, ends[j + 1], "{at}");
+                        assert_eq!(c.records_after, last - j, "{at}");
+                    }
+                    Err(e) => panic!("{at}: {e}"),
+                    Ok(_) => panic!("{at}: opened a corrupt log"),
+                }
+                assert_eq!(fs::read(&path).unwrap(), b, "{at}");
+            }
+
+            let discard = Options {
+                on_corruption: OnCorruption::DiscardTail,
+                ..opts()
+            };
+            let mut s = Store::open_with(FileStorage::open(&path).unwrap(), discard).unwrap();
+            assert_eq!(dump(&s), models[j], "{at}");
+            assert_eq!(s.recovery().valid_bytes as usize, ends[j], "{at}");
+            assert_eq!(s.recovery().corruption.is_some(), j < last, "{at}");
 
             s.put(b"post-crash", b"ok").unwrap();
             drop(s);
-            assert_eq!(open(&path).get(b"post-crash"), Some(&b"ok"[..]), "byte={i}");
+            assert_eq!(open(&path).get(b"post-crash"), Some(&b"ok"[..]), "{at}");
         }
     }
+}
+
+/// Values may contain the bytes of a log record. That is harmless in an intact
+/// log. In a torn last write it cannot be told from damage, and the store
+/// refuses to open instead of guessing.
+#[test]
+fn record_bytes_inside_a_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wal.log");
+    let mut value = Vec::new();
+    record::encode_put(b"inner", b"x", &mut value);
+    value.extend_from_slice(b"padding");
+    let mut s = open(&path);
+    s.put(b"a", b"1").unwrap();
+    let before = s.log_len();
+    s.put(b"outer", &value).unwrap();
+    drop(s);
+
+    let s = open(&path);
+    assert_eq!(s.get(b"outer"), Some(&value[..]));
+    assert_eq!(s.get(b"inner"), None);
+    drop(s);
+
+    let whole = fs::read(&path).unwrap();
+    fs::write(&path, &whole[..whole.len() - 1]).unwrap();
+    match Store::open_with(FileStorage::open(&path).unwrap(), opts()) {
+        Err(Error::Corrupt(c)) => assert_eq!(c.offset, before),
+        _ => panic!("expected a refusal"),
+    }
+    let discard = Options {
+        on_corruption: OnCorruption::DiscardTail,
+        ..opts()
+    };
+    let s = Store::open_with(FileStorage::open(&path).unwrap(), discard).unwrap();
+    assert_eq!(s.get(b"a"), Some(&b"1"[..]));
+    assert_eq!(s.len(), 1);
 }
 
 #[test]
