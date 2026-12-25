@@ -1,4 +1,5 @@
-use kvstore_wal::soak;
+use kvstore_wal::sim::Stats;
+use kvstore_wal::{soak, SyncPolicy};
 use std::time::Instant;
 
 fn main() {
@@ -12,7 +13,7 @@ fn main() {
             ("--seed", Some(v)) => {
                 // Replay a single seed.
                 match soak::run_one(v) {
-                    Ok(()) => println!("seed {v}: ok"),
+                    Ok(_) => println!("seed {v}: ok"),
                     Err(e) => {
                         println!("seed {v}: FAIL {e}");
                         std::process::exit(1);
@@ -27,20 +28,34 @@ fn main() {
         }
     }
     let t = Instant::now();
-    let mut failures: Vec<(u64, String)> = Vec::new();
+    let mut failures: Vec<String> = Vec::new();
+    let mut stats = Stats::default();
+    let mut bad = [0u64; 2];
     for seed in start..start + iterations {
-        if let Err(e) = soak::run_one(seed) {
-            failures.push((seed, e));
+        for (i, sync) in [SyncPolicy::Always, SyncPolicy::Manual]
+            .into_iter()
+            .enumerate()
+        {
+            match soak::run(seed, sync) {
+                Ok(s) => stats += s,
+                Err(e) => {
+                    bad[i] += 1;
+                    if failures.len() < 5 {
+                        failures.push(format!("seed {seed} {sync:?}: {e}"));
+                    }
+                }
+            }
         }
     }
     println!(
-        "{} runs, {} found a bug ({:.1}s)",
-        iterations,
-        failures.len(),
+        "{iterations} seeds, failures: {} with SyncPolicy::Always, {} with Manual ({:.1}s)",
+        bad[0],
+        bad[1],
         t.elapsed().as_secs_f64()
     );
-    for (seed, e) in failures.iter().take(5) {
-        println!("  seed {seed}: {e}");
+    println!("clean runs went through {stats:?}");
+    for f in &failures {
+        println!("  {f}");
     }
     if !failures.is_empty() {
         std::process::exit(1);

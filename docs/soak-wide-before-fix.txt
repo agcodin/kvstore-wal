@@ -1,0 +1,7 @@
+10000 seeds, failures: 3329 with SyncPolicy::Always, 5352 with Manual (3.6s)
+clean runs went through Stats { power_losses: 93555, process_restarts: 49684, reordered: 11429, dir_changes_lost: 6056, failed_syncs: 14629 }
+  seed 0 Always: step 2: after power loss during Put([99, 50], [50, 73, 29, 243, 191, 6, 167, 155, 34, 220, 175, 165, 130, 180, 66, 168, 67, 7, 240, 36, 96, 163, 170, 150, 54, 156, 24, 252, 68, 209, 8, 250, 142, 0]), the store has 0 keys and matches none of 2 allowed states, the newest with 3 keys
+  seed 0 Manual: step 38: after power loss during Del([98, 47, 55]), the store has 18 keys and matches none of 4 allowed states, the newest with 22 keys
+  seed 2 Always: step 8: after power loss during Put([98, 47, 53], [211, 204, 30, 239]), the store has 0 keys and matches none of 1 allowed states, the newest with 6 keys
+  seed 3 Manual: step 85: after power loss during Del([99, 49, 49]), the store has 24 keys and matches none of 3 allowed states, the newest with 25 keys
+  seed 4 Always: step 1: after power loss during Put([97, 47, 49, 48], [152, 64, 126, 108, 144, 142, 193, 41, 75, 4, 137, 74, 67, 177, 82, 63, 1]), the store has 0 keys and matches none of 2 allowed states, the newest with 2 keys

@@ -21,7 +21,10 @@ use std::thread;
 pub fn serve<S: Storage + Send + 'static>(
     listener: TcpListener,
     store: Arc<Mutex<Store<S>>>,
-) -> std::io::Result<()> {
+) -> std::io::Result<()>
+where
+    S::File: Send,
+{
     for conn in listener.incoming() {
         let conn = conn?;
         let store = Arc::clone(&store);

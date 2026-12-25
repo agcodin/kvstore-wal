@@ -2,25 +2,40 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-/// The minimal file operations the store needs. Keeping this small lets the
-/// soak test swap in a simulated disk that can crash and fail on demand.
+/// The directory operations the store needs. They sit at the level of system
+/// calls, so the order of write, fsync, rename and directory fsync is decided
+/// in `store.rs` and the simulated disk in `sim.rs` can break any one of them.
 pub trait Storage {
-    /// Everything currently in the log, including bytes not yet synced.
-    fn read_all(&mut self) -> io::Result<Vec<u8>>;
-    /// Append at the end of the log. May write a prefix of `data` and then fail.
+    type File: LogFile;
+    /// Open the log for reading and appending, creating it if it is missing.
+    fn open_log(&mut self) -> io::Result<Self::File>;
+    /// Open an empty temp file next to the log.
+    fn create_temp(&mut self) -> io::Result<Self::File>;
+    /// Delete the temp file. It is not an error if there is none.
+    fn remove_temp(&mut self) -> io::Result<()>;
+    /// Atomically rename the temp file over the log. The new name is durable
+    /// only after [`Storage::sync_dir`].
+    fn rename_temp(&mut self) -> io::Result<()>;
+    /// Make file creations and renames durable.
+    fn sync_dir(&mut self) -> io::Result<()>;
+}
+
+/// One open file.
+pub trait LogFile {
+    /// Current length, including bytes not yet synced.
+    fn size(&self) -> io::Result<u64>;
+    /// Fill `buf` from `offset`. Fails if the file ends first.
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<()>;
+    /// Append at the end. May write a prefix of `data` and then fail.
     fn append(&mut self, data: &[u8]) -> io::Result<()>;
-    /// Make everything appended so far durable.
+    /// Make everything written so far durable.
     fn sync(&mut self) -> io::Result<()>;
-    /// Cut the log to `len` bytes.
+    /// Cut the file to `len` bytes.
     fn truncate(&mut self, len: u64) -> io::Result<()>;
-    /// Atomically and durably replace the whole log with `data`. On failure the
-    /// old contents must still be intact.
-    fn replace(&mut self, data: &[u8]) -> io::Result<()>;
 }
 
 pub struct FileStorage {
     path: PathBuf,
-    file: File,
     /// Held for as long as this value lives. The kernel drops the lock when the
     /// process exits for any reason, so a crash never leaves a stale lock.
     _lock: File,
@@ -32,17 +47,8 @@ impl FileStorage {
     /// process or any other, has the same log open.
     pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
         let path = path.as_ref().to_path_buf();
-        // Before touching anything else. The temp file below may belong to a
-        // compaction that the lock holder is running right now.
         let lock = lock(&path)?;
-        // A compaction that crashed before its rename leaves this behind.
-        let _ = fs::remove_file(tmp_path(&path));
-        let file = open_log(&path)?;
-        Ok(Self {
-            path,
-            file,
-            _lock: lock,
-        })
+        Ok(Self { path, _lock: lock })
     }
 }
 
@@ -83,7 +89,7 @@ fn lock(path: &Path) -> io::Result<File> {
     }
 }
 
-fn open_log(path: &Path) -> io::Result<File> {
+fn open_append(path: &Path) -> io::Result<File> {
     OpenOptions::new()
         .read(true)
         .append(true)
@@ -92,42 +98,63 @@ fn open_log(path: &Path) -> io::Result<File> {
 }
 
 impl Storage for FileStorage {
-    fn read_all(&mut self) -> io::Result<Vec<u8>> {
-        self.file.seek(SeekFrom::Start(0))?;
-        let mut v = Vec::new();
-        self.file.read_to_end(&mut v)?;
-        Ok(v)
+    type File = File;
+
+    fn open_log(&mut self) -> io::Result<File> {
+        open_append(&self.path)
+    }
+
+    fn create_temp(&mut self) -> io::Result<File> {
+        let f = open_append(&tmp_path(&self.path))?;
+        f.set_len(0)?;
+        Ok(f)
+    }
+
+    fn remove_temp(&mut self) -> io::Result<()> {
+        match fs::remove_file(tmp_path(&self.path)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    fn rename_temp(&mut self) -> io::Result<()> {
+        fs::rename(tmp_path(&self.path), &self.path)
+    }
+
+    fn sync_dir(&mut self) -> io::Result<()> {
+        sync_parent(&self.path)
+    }
+}
+
+/// fsync the directory that holds `path`.
+fn sync_parent(path: &Path) -> io::Result<()> {
+    let dir = match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    File::open(dir)?.sync_all()
+}
+
+impl LogFile for File {
+    fn size(&self) -> io::Result<u64> {
+        Ok(self.metadata()?.len())
+    }
+
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        // Moving the cursor is harmless, since append mode ignores it.
+        self.seek(SeekFrom::Start(offset))?;
+        self.read_exact(buf)
     }
 
     fn append(&mut self, data: &[u8]) -> io::Result<()> {
-        self.file.write_all(data)
+        self.write_all(data)
     }
 
     fn sync(&mut self) -> io::Result<()> {
-        self.file.sync_data()
+        self.sync_data()
     }
 
     fn truncate(&mut self, len: u64) -> io::Result<()> {
-        self.file.set_len(len)
-    }
-
-    fn replace(&mut self, data: &[u8]) -> io::Result<()> {
-        let tmp = tmp_path(&self.path);
-        {
-            let mut f = File::create(&tmp)?;
-            f.write_all(data)?;
-            f.sync_all()?;
-        }
-        fs::rename(&tmp, &self.path)?;
-        if let Some(dir) = self.path.parent() {
-            let dir = if dir.as_os_str().is_empty() {
-                Path::new(".")
-            } else {
-                dir
-            };
-            File::open(dir)?.sync_all()?;
-        }
-        self.file = open_log(&self.path)?;
-        Ok(())
+        self.set_len(len)
     }
 }

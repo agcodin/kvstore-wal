@@ -1,5 +1,5 @@
 use crate::record::{self, Decoded, Op};
-use crate::storage::{FileStorage, Storage};
+use crate::storage::{FileStorage, LogFile, Storage};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
@@ -72,6 +72,7 @@ pub struct Recovery {
 
 pub struct Store<S: Storage = FileStorage> {
     storage: S,
+    file: S::File,
     index: BTreeMap<Vec<u8>, Vec<u8>>,
     opts: Options,
     log_len: u64,
@@ -88,7 +89,11 @@ impl Store<FileStorage> {
 
 impl<S: Storage> Store<S> {
     pub fn open_with(mut storage: S, opts: Options) -> Result<Self> {
-        let data = storage.read_all()?;
+        // A compaction that crashed before its rename leaves this behind.
+        let _ = storage.remove_temp();
+        let mut file = storage.open_log()?;
+        let mut data = vec![0; file.size()? as usize];
+        file.read_at(0, &mut data)?;
         let mut index = BTreeMap::new();
         let mut live_bytes = 0u64;
         let mut pos = 0usize;
@@ -105,11 +110,12 @@ impl<S: Storage> Store<S> {
         }
         let discarded = (data.len() - pos) as u64;
         if discarded > 0 {
-            storage.truncate(pos as u64)?;
-            storage.sync()?;
+            file.truncate(pos as u64)?;
+            file.sync()?;
         }
         Ok(Store {
             storage,
+            file,
             index,
             opts,
             log_len: pos as u64,
@@ -141,6 +147,11 @@ impl<S: Storage> Store<S> {
 
     pub fn log_len(&self) -> u64 {
         self.log_len
+    }
+
+    /// True once writes are refused with [`Error::Poisoned`]. Reads still work.
+    pub fn is_poisoned(&self) -> bool {
+        self.poisoned
     }
 
     /// Entries whose key starts with `prefix`, in key order.
@@ -184,7 +195,7 @@ impl<S: Storage> Store<S> {
     }
 
     pub fn sync(&mut self) -> Result<()> {
-        self.storage.sync()?;
+        self.file.sync()?;
         Ok(())
     }
 
@@ -203,7 +214,12 @@ impl<S: Storage> Store<S> {
                 &mut buf,
             );
         }
-        self.storage.replace(&buf)?;
+        let mut tmp = self.storage.create_temp()?;
+        tmp.append(&buf)?;
+        tmp.sync()?;
+        self.storage.rename_temp()?;
+        self.storage.sync_dir()?;
+        self.file = self.storage.open_log()?;
         self.log_len = buf.len() as u64;
         Ok(())
     }
@@ -214,9 +230,9 @@ impl<S: Storage> Store<S> {
         }
         let mut buf = Vec::new();
         record::encode(op, &mut buf);
-        let written = self.storage.append(&buf).and_then(|()| {
+        let written = self.file.append(&buf).and_then(|()| {
             if self.opts.sync == SyncPolicy::Always {
-                self.storage.sync()
+                self.file.sync()
             } else {
                 Ok(())
             }
@@ -227,9 +243,9 @@ impl<S: Storage> Store<S> {
             // bytes that recovery stops at, or would revive this failed write.
             // Cut back to the last confirmed length before accepting more.
             let rolled_back = self
-                .storage
+                .file
                 .truncate(self.log_len)
-                .and_then(|()| self.storage.sync());
+                .and_then(|()| self.file.sync());
             if rolled_back.is_err() {
                 self.poisoned = true;
             }
@@ -365,9 +381,9 @@ mod tests {
             },
             &mut rec,
         );
-        let mut d = disk.clone();
-        d.append(&rec[..rec.len() - 3]).unwrap();
-        d.sync().unwrap();
+        let mut f = disk.clone().open_log().unwrap();
+        f.append(&rec[..rec.len() - 3]).unwrap();
+        f.sync().unwrap();
 
         let mut s = Store::open_with(disk.clone(), opts()).unwrap();
         assert_eq!(s.recovery().discarded_bytes as usize, rec.len() - 3);

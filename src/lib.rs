@@ -8,5 +8,5 @@ pub mod soak;
 pub mod storage;
 pub mod store;
 
-pub use storage::{FileStorage, Storage};
+pub use storage::{FileStorage, LogFile, Storage};
 pub use store::{Error, Options, Recovery, Result, Store, SyncPolicy};
